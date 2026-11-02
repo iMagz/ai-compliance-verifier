@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VendorGuard questionnaire</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      body { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+      .questionnaire { width: min(680px, 100%); background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); padding: 32px; }
+      .questionnaire .brand { padding: 0 0 28px; }
+      .questionnaire h1 { font: 600 28px 'Space Grotesk'; color: var(--navy); margin: 0 0 8px; }
+      .questionnaire-intro { color: var(--muted); line-height: 1.6; margin: 0 0 24px; }
+      .questionnaire-form { display: grid; gap: 16px; }
+      .questionnaire-form .field { display: grid; gap: 6px; }
+      .questionnaire-form .field label { margin: 0; }
+      .questionnaire-section { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+      .questionnaire-section h2 { margin: 0; color: var(--navy); font-size: 15px; }
+      .questionnaire-section>p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .privacy-link-list { display: grid; gap: 8px; }
+      .privacy-link-row { display: flex; gap: 8px; }
+      .privacy-link-row input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 12px 'Ubuntu', sans-serif; color: var(--ink); background: var(--paper); }
+      .questionnaire .secondary-button { font-family: 'Ubuntu', sans-serif; }
+      .file-picker { display: grid; gap: 6px; border: 1px dashed var(--line); border-radius: 8px; padding: 13px; color: var(--ink); font-size: 11px; }
+      .file-picker input { max-width: 100%; font: 11px 'Ubuntu', sans-serif; }
+      .file-list { color: var(--muted); font-size: 10px; line-height: 1.5; }
+      @media (prefers-color-scheme: dark) { .questionnaire { background: var(--paper); } .questionnaire-section { border-color: var(--line); } .privacy-link-row input,.file-picker { background: var(--canvas); color: var(--ink); border-color: var(--line); } }
+      .questionnaire-note { color: var(--muted); font-size: 11px; margin: 4px 0 0; }
+      .questionnaire-requirement { margin: 0; padding: 11px 12px; border-radius: 7px; background: var(--blue-soft); color: var(--navy); font-size: 11px; line-height: 1.5; }
+      .questionnaire-message { display: none; border-radius: 8px; padding: 13px; font-size: 12px; line-height: 1.5; }
+      .questionnaire-message.show { display: block; }
+      .questionnaire-message.success { background: var(--teal-soft); color: var(--teal); }
+      .questionnaire-message.error { background: var(--red-soft); color: var(--red); }
+    </style>
+  </head>
+  <body>
+    <main class="questionnaire">
+      <div class="brand"><span class="brand-mark">V</span><span>VendorGuard <em>AI</em></span></div>
+      <div id="questionnaire-loading">Loading questionnaire…</div>
+      <section id="questionnaire-content" hidden>
+        <div class="eyebrow">Vendor security questionnaire</div>
+        <h1 id="questionnaire-title">Tell us about your company</h1>
+        <p class="questionnaire-intro">Please complete this short intake. Your responses will be sent directly to the risk management team for review.</p>
+        <form id="questionnaire-form" class="questionnaire-form">
+          <p class="questionnaire-requirement">Provide either one or more privacy/security links or one or more supporting files. You do not need to provide both.</p>
+          <div class="field"><label for="company-name">Company name</label><input id="company-name" required placeholder="Legal company name" /></div>
+          <div class="field"><label for="industry">Industry</label><input id="industry" required placeholder="e.g. SaaS, logistics, healthcare" /></div>
+          <div class="field"><label for="website">Company website</label><input id="website" required type="url" placeholder="https://example.com" /></div>
+          <section class="questionnaire-section" aria-labelledby="privacy-links-heading">
+            <h2 id="privacy-links-heading">Privacy and security information</h2>
+            <p>Add links to your privacy policy, security or trust center, certifications, and other relevant information. Add as many links as needed.</p>
+            <div id="privacy-link-list" class="privacy-link-list">
+              <div class="privacy-link-row"><input type="url" name="privacySecurityLinks" placeholder="https://example.com/security" aria-label="Privacy or security information link" /><button class="secondary-button remove-link-button" type="button" aria-label="Remove link" hidden>Remove</button></div>
+            </div>
+            <button class="secondary-button" id="add-privacy-link" type="button">＋ Add another link</button>
+          </section>
+          <section class="questionnaire-section" aria-labelledby="incident-files-heading">
+            <h2 id="incident-files-heading">Privacy or security incident documents</h2>
+            <p>Use this option when the information is not available at a public link, or if you prefer to provide documents. Links and files are alternatives—you do not need both. Do not include passwords or unrelated personal data. Files are limited to 5 MB each.</p>
+            <label class="file-picker" for="incident-files"><span>Choose supporting files (optional)</span><input id="incident-files" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.txt,.docx" /><span id="incident-file-list" class="file-list">No files selected</span></label>
+          </section>
+          <p class="questionnaire-note">Submitting this form creates your vendor record in the VendorGuard review queue.</p>
+          <button class="primary-button" type="submit">Submit questionnaire</button>
+        </form>
+        <div id="questionnaire-message" class="questionnaire-message" role="status"></div>
+      </section>
+    </main>
+    <script src="/questionnaire.js?v=20261101b"></script>
+  </body>
+</html>
