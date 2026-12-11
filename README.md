@@ -4,7 +4,15 @@ VendorGuard AI is a front-end prototype for a vendor compliance and risk assessm
 
 ## Run locally
 
-Install the PDF text-extraction dependency once, then start the local API and web server:
+Install and launch Ollama, then pull the default model. Keep Ollama running while VendorGuard runs. [Ollama installation guide](https://docs.ollama.com/macos)
+
+```bash
+ollama pull qwen3:4b-instruct
+ollama list
+curl --fail http://127.0.0.1:11434/api/tags
+```
+
+Install the Python dependency and start VendorGuard from the repository root.
 
 ```bash
 python3 -m venv .venv
@@ -13,7 +21,20 @@ python -m pip install -r requirements.txt
 python server.py
 ```
 
-Then visit `http://localhost:4173`. The database is stored outside the webpage at `data/vendorguard.sqlite3`.
+Open [VendorGuard](http://localhost:4173/), select a vendor, and click **Grade Vendor**. Reports and vendor decisions are stored in `data/vendorguard.sqlite3`.
+
+## Local model implementation
+
+1. The browser sends the vendor details to `POST /api/research`. The Python server verifies the configured model through Ollama's local `/api/show` endpoint, gathers the available evidence, and assigns an ID to each selected excerpt.
+2. `ollama_model.py` calls `POST http://127.0.0.1:11434/api/chat` with the assessment instructions and evidence. It passes a JSON schema in the `format` field for the score, summary, and findings with evidence IDs. The request uses a bounded response length. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+3. The Python server validates the response, resolves IDs against the original sources, and derives the letter grade and risk label. The browser saves the assessment to SQLite through the local API. Approve and deny decisions are made separately in the vendor assessment.
+4. Websites and public catalogs are retrieved over the network. Evidence is sent to the Ollama service on this computer for inference. If Ollama is unavailable or returns an invalid assessment, VendorGuard displays the error and stops before saving a report.
+
+To try another local model, pull a model that supports chat and structured JSON, then restart VendorGuard with its exact tag. For example, after pulling `qwen3:8b` you can run the server as follows.
+
+```bash
+VENDORGUARD_OLLAMA_MODEL=qwen3:8b python server.py
+```
 
 You can inspect reports without opening the app:
 
@@ -32,11 +53,10 @@ curl http://127.0.0.1:4173/api/reports
 - Add-vendor modal that adds a new vendor to the review queue in the current session.
 - Vendor invitation flow that generates a questionnaire link; completed questionnaires create vendors in the external SQLite database and appear in the vendor list automatically.
 - Separate browser workflow agents in `agent_receiver.js`, `agent_evaluator.js`, and `agent_sender.js`.
-- Browser-safe AI token configuration placeholder in `ai_token.js`; real provider keys should remain server-side and should not be committed.
 - Broad web search uses DuckDuckGo's HTML results; it is best-effort and not an exhaustive internet crawl. The workflow opens up to six external result pages. PDF, DOCX, and plain-text attachments are text-extracted when supported; image-only or unreadable files remain available for human review but are not analyzed.
 - NVD keyword hits, web search matches, and industry-context matches are candidates, not verified vulnerabilities or incidents. Self-reported certification mentions are not independently validated. A high score or no matches is not proof of trustworthiness; human review remains required. The workflow does not verify security controls, ownership, financial health, or legal standing.
-- The preliminary score starts at 70/100. It adds up to 31 points for accessible vendor evidence and opened web pages, and subtracts 15 points per possible CISA company/domain match (up to 45), 5 points per separate CVSS 9+ NVD candidate (up to 25), and 10 points per independent web domain with possible incident language (up to 20). Matching local history can cap the score at the previous result. This is a triage heuristic, not a certification or approval decision.
-- Empty results or unavailable sources do not stop the workflow. NVD search terms are queried independently; unavailable sources and possible web matches are recorded while the remaining sources continue. A missing match is not a clean bill of health.
+- The configured local model generates the preliminary score, rationale, and findings from selected evidence excerpts and source coverage.
+- Collection continues when public sources return empty results or are unavailable. NVD search terms are queried independently; unavailable sources and possible web matches are recorded while the remaining sources continue. A missing match is not a clean bill of health.
 - SQLite-backed report database outside the webpage, so generated reports remain available when the webpage is closed.
 
 The webpage uses the local Python API for all report reads and writes. There is no browser-local database fallback; start `server.py` before opening the app.

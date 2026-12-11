@@ -27,7 +27,9 @@ class SenderAgent {
     if (vendor) {
       vendor.grade = evaluatorState.score;
       vendor.risk = evaluatorState.risk;
-      vendor.status = evaluatorState.risk === 'High' ? 'Action needed' : 'In review';
+      if (!['Approved', 'Denied'].includes(vendor.status)) {
+        vendor.status = evaluatorState.risk === 'High' ? 'Action needed' : 'In review';
+      }
       vendor.reviewed = 'Today';
     }
     return {

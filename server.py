@@ -25,9 +25,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
+import ollama_model
+
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "vendorguard.sqlite3"
 PORT = 4173
+MODEL_SOURCE = "Local model"
+MODEL_NAME = ollama_model.MODEL_NAME
 _research_cache = {}
 _page_cache = {}
 
@@ -285,6 +289,8 @@ def research_vendor(payload):
     if not company or not industry or not website:
         raise ValueError("Company name, industry, and website are required for research.")
 
+    ollama_model.check_model()
+
     host = (urlparse(website if "://" in website else f"https://{website}").hostname or "").lower()
     domain_name = host.removeprefix("www.").split(".")[0]
     company_key = normalized_text(company)
@@ -292,7 +298,6 @@ def research_vendor(payload):
     industry_key = normalized_text(industry)
     company_terms = [term for term in (company_key, domain_key) if len(term) >= 4]
     sources = []
-    findings = []
     kev_matches = []
     industry_kev_matches = []
     nvd_matches = []
@@ -304,38 +309,8 @@ def research_vendor(payload):
         material_result = {"source": {"name": "Company website and submitted security materials", "status": "unavailable", "matches": 0, "message": str(error)[:180]}, "evidence": [], "summary": {"pagesChecked": 0, "attachmentsRead": 0}}
     materials = material_result["evidence"]
     sources.append(material_result["source"])
-    material_citations = [({"title": item["title"], "url": item["url"]} if item.get("url") else item["title"]) for item in materials]
-    if materials:
-        findings.append({"severity": "review", "title": "Vendor-provided privacy and security evidence", "detail": f"Reviewed {material_result['summary']['pagesChecked']} company/vendor web page(s) and extracted text from {material_result['summary']['attachmentsRead']} attachment(s). These are vendor-supplied claims and documents, not independently certified controls.", "citations": material_citations})
-    if material_result["summary"].get("unreadableFiles"):
-        findings.append({"severity": "attention", "title": "Some attachments could not be read as text", "detail": "Image-only or unsupported documents were retained for human review but could not contribute text to this automated research pass: " + ", ".join(material_result["summary"]["unreadableFiles"]), "citations": []})
-
-    # Then search the open web for independent reporting and context.
     web_source, web_pages = internet_research(company, domain_name, industry)
     sources.append(web_source)
-    if web_source["records"]:
-        findings.append({"severity": "review", "title": "Additional public web information", "detail": f"The web search returned {web_source['matches']} candidate result(s); {web_source['pagesChecked']} result page(s) were opened. Search snippets and name matches can be inaccurate, so verify the cited pages and vendor identity.", "citations": [{"title": result["title"] or result["url"], "url": result["url"]} for result in web_source["records"][:10]]})
-
-    assurance_terms = ("soc 2", "iso 27001", "iso 27701", "fedramp", "hitrust", "pci dss", "csa star")
-    material_text = " ".join(item.get("text", "") for item in materials).lower()
-    assurance_claims = [term.upper() for term in assurance_terms if term in material_text]
-    if assurance_claims:
-        findings.append({"severity": "review", "title": "Self-reported assurance references", "detail": "Vendor materials mention " + ", ".join(assurance_claims) + ". These references were not independently validated; request current attestations or certificates during human review.", "citations": material_citations})
-
-    incident_terms = ("data breach", "security breach", "ransomware", "data leak", "cyberattack", "security incident", "customer data exposed", "regulatory fine", "privacy violation")
-    external_risk_pages = []
-    external_domains = set()
-    for result in web_pages:
-        title_and_text = normalized_text(" ".join((result.get("title", ""), result.get("snippet", ""), result.get("pageText", ""))))
-        identity_matches = company_key in title_and_text or (len(domain_key) >= 4 and domain_key in title_and_text)
-        result_host = (urlparse(result["url"]).hostname or "").lower().removeprefix("www.")
-        vendor_host = host.removeprefix("www.")
-        risk_hits = [term for term in incident_terms if normalized_text(term) in title_and_text]
-        if identity_matches and risk_hits and result_host and result_host != vendor_host and not result_host.endswith("." + vendor_host):
-            external_risk_pages.append({"title": result["title"], "url": result["url"], "riskTerms": risk_hits})
-            external_domains.add(result_host)
-    if external_risk_pages:
-        findings.append({"severity": "attention", "title": "Possible external incident or enforcement references", "detail": f"Found possible incident-related language on {len(external_domains)} independent web domain(s). These are unverified candidate references—not confirmed incidents—and must be checked for relevance, date, and vendor identity.", "citations": [{"title": item["title"], "url": item["url"]} for item in external_risk_pages[:10]]})
 
     try:
         kev = fetch_json(
@@ -409,46 +384,104 @@ def research_vendor(payload):
         existing = []
         sources.append({"name": "VendorGuard SQLite history", "status": "unavailable", "message": str(error)[:180]})
 
-    if kev_matches:
-        findings.append({"severity": "attention", "title": "Possible known-exploited product matches", "detail": f"{len(kev_matches)} CISA catalog item(s) matched the supplied company or website-domain text. Product ownership and applicability must be confirmed.", "citations": kev_matches})
-    if industry_kev_matches:
-        findings.append({"severity": "neutral", "title": "Industry context matches (not vendor matches)", "detail": f"{len(industry_kev_matches)} catalog item(s) matched the industry phrase. These results are context only and do not affect the score.", "citations": industry_kev_matches})
-    if nvd_matches:
-        findings.append({"severity": "review", "title": "NVD keyword results", "detail": f"NIST returned {len(nvd_matches)} keyword result(s). These are candidate references, not confirmed vulnerabilities in this company’s environment.", "citations": nvd_matches})
-    if existing:
-        findings.append({"severity": "review", "title": "Prior VendorGuard records", "detail": f"Found {len(existing)} matching vendor record(s) in the local database.", "citations": existing})
-    # This heuristic reflects evidence coverage and possible public risk signals;
-    # it is not a certification or a finding that a vendor is trustworthy.
-    kev_ids = {match["id"] for match in kev_matches}
-    high_nvd = [match for match in nvd_matches if not match["contextOnly"] and match["id"] not in kev_ids and isinstance(match["cvss"], (int, float)) and match["cvss"] >= 9]
-    kev_deduction = min(45, len(kev_matches) * 15)
-    nvd_deduction = min(25, len(high_nvd) * 5)
-    website_checked = any(item.get("kind") == "Company website" and item.get("url") for item in materials)
-    security_pages_checked = min(6, sum(item.get("kind") == "Vendor-provided security/privacy link" and bool(item.get("url")) for item in materials))
-    evidence_bonus = (5 if website_checked else 0) + min(6, security_pages_checked * 2)
-    evidence_bonus += min(5, material_result["summary"].get("attachmentsRead", 0) * 3)
-    evidence_bonus += min(5, web_source.get("pagesChecked", 0))
-    evidence_bonus += min(10, len(assurance_claims) * 2)
-    external_risk_deduction = min(20, len(external_domains) * 10)
-    score = max(0, min(100, 70 + evidence_bonus - kev_deduction - nvd_deduction - external_risk_deduction))
-    history_scores = [int(record["grade"]) for record in existing if isinstance(record.get("grade"), (int, float))]
-    history_score = min(history_scores) if history_scores else None
-    score = min(score, history_score) if history_score is not None else score
+    opened_pages = {page["url"]: page for page in web_pages}
+    evidence_groups = [
+        ("Vendor-provided material", [
+            (item, item["kind"], item["text"])
+            for item in sorted(materials, key=lambda item: (
+                ("Company website", "Vendor-submitted attachment",
+                 "Vendor-provided security/privacy link").index(item["kind"]),
+                item.get("url", item["title"]),
+            )) if item["text"].strip()
+        ], 5),
+        ("Public web search candidate", [
+            (item, "", " ".join((item["snippet"], opened_pages.get(item["url"], {}).get("pageText", ""))))
+            for item in web_source["records"]
+        ], 4),
+        ("CISA keyword candidate", [
+            (item, item["product"], item["title"]) for item in kev_matches
+        ], 3),
+        ("NVD keyword candidate", [
+            (item, f"Matched {item['matchedTerm']}, CVSS {item['cvss']}", item["title"])
+            for item in nvd_matches if not item["contextOnly"]
+        ], 3),
+        ("Industry context only", [
+            (item, "", item["title"]) for item in industry_kev_matches
+        ], 1),
+        ("Prior local record", [
+            ({"title": item["name"]}, "", f"Previously recorded score: {item['grade']}/100")
+            for item in existing if item["grade"] is not None
+        ], 2),
+    ]
+    citations = {}
+    records = []
+    for kind, items, limit in evidence_groups:
+        for item, context, excerpt in items[:limit]:
+            evidence_id = len(records) + 1
+            title = item.get("title") or item.get("url") or kind
+            citations[evidence_id] = {"title": title, "url": item["url"]} if item.get("url") else title
+            records.append({
+                "id": evidence_id, "type": kind,
+                "title": text_excerpt(item.get("id") or title, 80),
+                "context": text_excerpt(context, 80),
+                "host": text_excerpt(urlparse(item.get("url", "")).hostname, 80),
+                "excerpt": text_excerpt(excerpt, 220),
+            })
+
+    evidence = {
+        "company": text_excerpt(company, 100),
+        "industry": text_excerpt(industry, 100),
+        "websiteHost": text_excerpt(host, 120),
+        "sourceCoverage": [
+            {"source": source["name"], "status": source["status"], "matches": source.get("matches", 0)}
+            for source in sources
+        ],
+        "unreadableAttachments": len(material_result["summary"].get("unreadableFiles", [])),
+        "records": records,
+    }
+    model_input = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+    assessment = ollama_model.assess(model_input)
+    if not isinstance(assessment, dict):
+        raise RuntimeError(f"{MODEL_NAME} returned an invalid assessment. Retry the assessment.")
+    score = assessment.get("score")
+    summary = assessment.get("summary")
+    model_findings = assessment.get("findings")
+    if (type(score) is not int or not 0 <= score <= 100
+            or not isinstance(summary, str) or not summary.strip()
+            or not isinstance(model_findings, list) or len(model_findings) > 3):
+        raise RuntimeError(f"{MODEL_NAME} returned an invalid assessment. Retry the assessment.")
+
+    findings = [{"severity": "neutral", "title": f"Assessment by {MODEL_NAME}",
+                 "detail": summary, "citations": []}]
+    for finding in model_findings:
+        if (not isinstance(finding, dict)
+                or any(not isinstance(finding.get(field), str) or not finding[field].strip()
+                       for field in ("title", "detail", "severity"))
+                or not isinstance(finding.get("evidenceIDs"), list)
+                or any(type(key) is not int for key in finding["evidenceIDs"])):
+            raise RuntimeError(f"{MODEL_NAME} returned an invalid finding. Retry the assessment.")
+        severity = finding["severity"].strip().lower()
+        findings.append({
+            "severity": severity if severity in {"attention", "review", "neutral"} else "review",
+            "title": finding["title"],
+            "detail": finding["detail"],
+            "citations": [citations[key] for key in dict.fromkeys(finding["evidenceIDs"]) if key in citations],
+        })
+    findings.append({
+        "severity": "neutral", "title": "Evidence coverage",
+        "detail": f"The model assessed {len(records)} selected evidence excerpts. "
+                  "Human review should confirm vendor claims, third-party reports, and candidate matches "
+                  "against the original sources.",
+        "citations": [],
+    })
+    sources.append({"name": MODEL_SOURCE, "status": "complete", "matches": len(records),
+                    "message": f"{MODEL_NAME} analyzed {len(records)} evidence excerpts on this computer."})
     grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 70 else "D"
-    public_sources = [source for source in sources if source["name"] in ("CISA Known Exploited Vulnerabilities", "NIST NVD CVE database")]
-    public_available = any(source["status"] in ("complete", "partial") for source in public_sources)
-    if not kev_matches and not nvd_matches and public_available:
-        findings.append({"severity": "neutral", "title": "No company/domain matches found", "detail": "The public sources that responded returned no company/domain matches. This is not evidence that the vendor is secure or trustworthy.", "citations": []})
-    if not public_available:
-        findings.append({"severity": "attention", "title": "Public sources unavailable", "detail": "CISA and NIST did not return usable results. The workflow continued with local vendor history or a low-confidence baseline instead of stopping.", "citations": []})
-    findings.append({"severity": "neutral", "title": "Preliminary evidence score methodology", "detail": f"Starts at 70. Adds up to 31 points for accessible company/security pages, readable vendor files, opened independent web pages, and self-reported assurance references. Subtracts 15 per possible CISA match (max 45), 5 per separate CVSS 9+ NVD candidate (max 25), and 10 per independent domain with possible incident language (max 20). Current: +{evidence_bonus} evidence coverage; −{kev_deduction} CISA; −{nvd_deduction} NVD; −{external_risk_deduction} possible web risk." + (f" Matching local history caps the result at its previous {history_score}/100." if history_score is not None and history_score < score else ""), "citations": []})
-    findings.append({"severity": "neutral", "title": "Research scope and limitations", "detail": f"Reviewed the vendor website and submitted material first, searched the broader web, and checked CISA, NIST NVD, and local VendorGuard history for '{company}' ({industry}; {host}). Search snippets, name matches, self-reported certifications, and uploaded documents are not independently verified. This preliminary grade is a triage signal, not a trust certification or approval; a human must validate the evidence.", "citations": []})
-    evidence_summary = f"{material_result['summary']['pagesChecked']} vendor page(s), {material_result['summary']['attachmentsRead']} readable file(s), and {web_source.get('pagesChecked', 0)} broader web page(s) opened"
     return {"company": company, "industry": industry, "website": website, "sources": sources,
             "findings": findings, "kevMatches": kev_matches, "nvdMatches": nvd_matches,
             "priorRecords": existing, "score": score, "grade": grade,
             "risk": "High" if score < 60 else "Moderate" if score < 80 else "Low",
-            "confidence": f"Preliminary and unverified; {evidence_summary}. A lack of matches is not a clean bill of health." if public_available else f"Low confidence; public database availability was limited; {evidence_summary}. A lack of matches is not a clean bill of health."}
+            "confidence": summary, "model": MODEL_NAME}
 
 
 def db_connection():
@@ -559,8 +592,43 @@ class VendorGuardHandler(SimpleHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.end_headers()
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        parts = path.strip("/").split("/")
+        if len(parts) != 3 or parts[:2] != ["api", "vendors"]:
+            self._send_json({"error": "Not found"}, 404)
+            return
+
+        vendor_id = unquote(parts[2])
+        connection = db_connection()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            vendor = connection.execute(
+                "SELECT invitation_token FROM vendors WHERE id = ?", (vendor_id,)
+            ).fetchone()
+            if not vendor:
+                connection.rollback()
+                self._send_json({"error": "Vendor not found"}, 404)
+                return
+
+            deleted_reports = connection.execute(
+                "DELETE FROM reports WHERE company_id = ?", (vendor_id,)
+            ).rowcount
+            connection.execute("DELETE FROM vendors WHERE id = ?", (vendor_id,))
+            if vendor["invitation_token"]:
+                connection.execute(
+                    "DELETE FROM vendor_invitations WHERE token = ?", (vendor["invitation_token"],)
+                )
+            connection.commit()
+            self._send_json({"deleted": True, "vendorId": vendor_id, "deletedReports": deleted_reports})
+        except sqlite3.Error as error:
+            connection.rollback()
+            self._send_json({"error": "Could not delete vendor", "detail": str(error)}, 500)
+        finally:
+            connection.close()
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -645,6 +713,34 @@ class VendorGuardHandler(SimpleHTTPRequestHandler):
             except RuntimeError as error:
                 self._send_json({"error": str(error)}, 503)
             return
+        if path.startswith("/api/vendors/") and path.endswith("/decision"):
+            vendor_id = unquote(path.split("/")[-2])
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length))
+                status = payload.get("status") if isinstance(payload, dict) else None
+                if status not in ("Approved", "Denied"):
+                    self._send_json({"error": "Choose Approved or Denied."}, 400)
+                    return
+                connection = db_connection()
+                try:
+                    cursor = connection.execute(
+                        "UPDATE vendors SET status = ?, reviewed = ? WHERE id = ?",
+                        (status, "Today", vendor_id),
+                    )
+                    row = connection.execute("SELECT * FROM vendors WHERE id = ?", (vendor_id,)).fetchone() if cursor.rowcount else None
+                    connection.commit()
+                finally:
+                    connection.close()
+                if row is None:
+                    self._send_json({"error": "Vendor not found"}, 404)
+                else:
+                    self._send_json(vendor_from_row(row))
+            except (TypeError, ValueError):
+                self._send_json({"error": "Invalid vendor decision"}, 400)
+            except sqlite3.Error:
+                self._send_json({"error": "Could not save the vendor decision"}, 500)
+            return
         if path.startswith("/api/vendors/") and path.endswith("/assessment"):
             vendor_id = path.split("/")[-2]
             try:
@@ -655,7 +751,9 @@ class VendorGuardHandler(SimpleHTTPRequestHandler):
                 connection = db_connection()
                 try:
                     cursor = connection.execute(
-                        "UPDATE vendors SET grade = ?, risk = ?, status = ?, reviewed = ?, review = ? WHERE id = ?",
+                        """UPDATE vendors SET grade = ?, risk = ?,
+                           status = CASE WHEN status IN ('Approved', 'Denied') THEN status ELSE ? END,
+                           reviewed = ?, review = ? WHERE id = ?""",
                         (score, risk, "Action needed" if risk == "High" else "In review", "Today", "Today", vendor_id),
                     )
                     connection.commit()
@@ -797,7 +895,9 @@ class VendorGuardHandler(SimpleHTTPRequestHandler):
                     score = max(0, min(100, int(report["score"])))
                     risk = "High" if score < 60 else "Moderate" if score < 80 else "Low"
                     connection.execute(
-                        "UPDATE vendors SET grade = ?, risk = ?, status = ?, reviewed = ?, review = ? WHERE id = ?",
+                        """UPDATE vendors SET grade = ?, risk = ?,
+                           status = CASE WHEN status IN ('Approved', 'Denied') THEN status ELSE ? END,
+                           reviewed = ?, review = ? WHERE id = ?""",
                         (score, risk, "Action needed" if risk == "High" else "In review", "Today", "Today", report["vendorId"]),
                     )
                 connection.commit()
